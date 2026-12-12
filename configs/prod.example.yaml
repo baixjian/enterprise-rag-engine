@@ -1,0 +1,44 @@
+# 生产配置示例：真实 Embedding / Reranker 服务 + JWT + Milvus + PostgreSQL + Redis。
+# 用法：RAG_CONFIG_FILE=configs/prod.example.yaml，并通过环境变量注入密钥：
+#   RAG_AUTH__JWT_KEY, RAG_EMBEDDING__API_KEY, RAG_RERANK__API_KEY, RAG_LLM__API_KEY, RAG_DATABASE__URL, RAG_MILVUS__TOKEN
+env: prod
+
+auth:
+  mode: jwt
+  jwt_algorithms: [RS256]
+  jwt_audience: rag-engine
+  jwt_issuer: https://sso.example.com/
+  claim_tenant: tenant_id
+  claim_groups: groups
+  claim_roles: roles
+  claim_clearance: clearance
+
+store:
+  backend: milvus
+  auto_create: false      # 由 rag-cli init 在发布流水线中创建
+
+milvus:
+  uri: http://milvus.internal:19530
+  collection: kb_bge_m3_v1   # 物理 collection：名字带模型版本
+  alias: kb_active           # 服务只访问 alias，换模型时蓝绿切换
+
+embedding:
+  provider: openai           # vLLM / HuggingFace TEI / 云厂商的 OpenAI 兼容 /v1/embeddings
+  base_url: http://embedding.internal:8000/v1
+  model: BAAI/bge-m3
+  dim: 1024
+  batch_size: 32
+  # query_prefix / doc_prefix：e5 等模型需要
+
+rerank:
+  provider: http
+  url: http://reranker.internal:8001/rerank
+  format: tei                # tei | cohere（Cohere / Jina / 硅基流动等）
+  timeout_s: 3.0
+
+retrieval:
+  cache_backend: redis
+  rerank_candidates: 50
+
+ingest:
+  queue_backend: redis

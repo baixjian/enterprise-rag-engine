@@ -1,0 +1,169 @@
+# 企业级 RAG 检索引擎：Milvus(standalone) + PostgreSQL + Redis + API + Worker
+# 快速体验：cp .env.example .env && docker compose up -d --build
+# 生产：在 .env 中设置 RAG_ENV=prod、JWT、真实 Embedding/Rerank 服务（见 README「生产部署」）。
+name: enterprise-rag
+
+x-rag-env: &rag-env
+  RAG_ENV: ${RAG_ENV:-dev}
+  RAG_LOG_LEVEL: ${RAG_LOG_LEVEL:-INFO}
+  RAG_STORE__BACKEND: milvus
+  RAG_STORE__AUTO_CREATE: "false"          # 集合由 rag-init 创建，API/Worker 只校验
+  RAG_MILVUS__URI: http://milvus:19530
+  RAG_MILVUS__COLLECTION: ${RAG_MILVUS__COLLECTION:-kb_chunks_v1}
+  RAG_MILVUS__ALIAS: ${RAG_MILVUS__ALIAS:-kb_active}
+  RAG_DATABASE__URL: postgresql://rag:${POSTGRES_PASSWORD:-change-me}@postgres:5432/rag
+  RAG_REDIS__URL: redis://redis:6379/0
+  RAG_RETRIEVAL__CACHE_BACKEND: redis
+  RAG_INGEST__QUEUE_BACKEND: redis
+  RAG_INGEST__UPLOAD_DIR: /app/data/uploads
+  RAG_AUTH__MODE: ${RAG_AUTH__MODE:-dev_header}
+  RAG_AUTH__JWT_KEY: ${RAG_AUTH__JWT_KEY:-}
+  RAG_AUTH__JWT_ALGORITHMS: ${RAG_AUTH__JWT_ALGORITHMS:-HS256}
+  RAG_AUTH__JWT_AUDIENCE: ${RAG_AUTH__JWT_AUDIENCE:-}
+  RAG_AUTH__JWT_ISSUER: ${RAG_AUTH__JWT_ISSUER:-}
+  RAG_EMBEDDING__PROVIDER: ${RAG_EMBEDDING__PROVIDER:-hash}
+  RAG_EMBEDDING__MODEL: ${RAG_EMBEDDING__MODEL:-hash-v1}
+  RAG_EMBEDDING__BASE_URL: ${RAG_EMBEDDING__BASE_URL:-}
+  RAG_EMBEDDING__API_KEY: ${RAG_EMBEDDING__API_KEY:-}
+  RAG_EMBEDDING__DIM: ${RAG_EMBEDDING__DIM:-256}
+  RAG_RERANK__PROVIDER: ${RAG_RERANK__PROVIDER:-lexical}
+  RAG_RERANK__URL: ${RAG_RERANK__URL:-}
+  RAG_RERANK__FORMAT: ${RAG_RERANK__FORMAT:-tei}
+  RAG_RERANK__MODEL: ${RAG_RERANK__MODEL:-}
+  RAG_RERANK__API_KEY: ${RAG_RERANK__API_KEY:-}
+  RAG_LLM__BASE_URL: ${RAG_LLM__BASE_URL:-}
+  RAG_LLM__API_KEY: ${RAG_LLM__API_KEY:-}
+  RAG_LLM__MODEL: ${RAG_LLM__MODEL:-}
+
+x-rag-common: &rag-common
+  build: .
+  image: enterprise-rag-engine:1.0.0
+  restart: unless-stopped
+  environment: *rag-env
+  volumes:
+    - rag_uploads:/app/data/uploads
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    restart: unless-stopped
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - etcd_data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  minio:
+    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+    restart: unless-stopped
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    command: minio server /minio_data --console-address ":9001"
+    volumes:
+      - minio_data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  milvus:
+    image: milvusdb/milvus:${MILVUS_IMAGE_TAG:-v2.5.10}
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - milvus_data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 3
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: rag
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  rag-init:
+    <<: *rag-common
+    restart: "no"
+    command: ["rag-cli", "init"]
+    depends_on:
+      milvus:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  rag-api:
+    <<: *rag-common
+    ports:
+      - "${RAG_API_PORT:-8080}:8080"
+    depends_on:
+      rag-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  rag-worker:
+    <<: *rag-common
+    command: ["rag-cli", "worker"]
+    healthcheck:
+      disable: true
+    depends_on:
+      rag-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # 横向扩展：docker compose up -d --scale rag-worker=3
+
+volumes:
+  etcd_data:
+  minio_data:
+  milvus_data:
+  pg_data:
+  redis_data:
+  rag_uploads:

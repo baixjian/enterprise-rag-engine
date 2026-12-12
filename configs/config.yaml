@@ -1,0 +1,55 @@
+# 基础配置（非敏感项）。优先级：代码默认值 < 本文件 < 环境变量（RAG_<SECTION>__<FIELD>）。
+# 密钥（api_key / jwt_key / 数据库密码）请通过环境变量或密钥管理系统注入，不要写入文件。
+env: dev
+log_level: INFO
+log_json: true
+metrics_enabled: true
+
+retrieval:
+  mode: hybrid            # hybrid | dense | sparse
+  dense_limit: 50         # 每路召回数应明显大于最终 top_k
+  sparse_limit: 50
+  fused_limit: 50
+  default_top_k: 8
+  max_top_k: 30
+  fusion: rrf             # rrf | weighted
+  rrf_k: 60
+  fusion_weights: [0.6, 0.4]   # 仅 fusion=weighted：[dense, sparse]
+  rerank_enabled: true
+  rerank_candidates: 50
+  # rerank_min_score:     # 未用评测集标定前保持关闭；Reranker 分数不是概率
+  authz_recheck: true     # 以元数据库为准再次校验 ACL / 版本 / 存在性（fail closed）
+  query_timeout_s: 2.0
+  embed_timeout_s: 5.0
+  recall_timeout_s: 8.0
+  rerank_timeout_s: 3.0
+  max_concurrency: 64
+  token_budget: 3000
+  per_doc_limit: 3
+  parent_expansion: true
+  max_item_tokens: 1200
+  cache_enabled: true
+  cache_ttl_s: 300
+
+ingest:
+  child_tokens: 400
+  child_overlap: 60
+  parent_tokens: 1200
+  context_prefix: true
+  max_file_mb: 50
+  keep_uploads: true      # 保留原文，换 Embedding 模型时可 rag-cli reindex
+  max_attempts: 3
+
+milvus:
+  num_partitions: 64      # tenant_id 为 Partition Key
+  analyzer: chinese       # BM25 分词器：chinese(jieba) | standard | english
+  metric: COSINE
+  index_type: HNSW
+  hnsw_m: 16
+  hnsw_ef_construction: 200
+  search_ef: 128
+  consistency_level: Bounded
+
+audit:
+  enabled: true
+  log_query_text: false   # 默认仅记录 query 哈希，避免日志中沉淀敏感问题
